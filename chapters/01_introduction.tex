@@ -1,0 +1,254 @@
+% !TEX root = ../main.tex
+\chapter{Introduction}
+\label{ch:introduction}
+
+This thesis studies how the configuration parameters of FINUFFT, a widely used
+library for the nonuniform fast Fourier transform, affect the time a transform
+takes. It also asks whether that effect can be modeled well enough to choose
+better values than the library's defaults. This chapter explains why the
+question matters, states the problem and the scope of the study, and sets out
+its research questions and contributions.
+
+\section{Background and Motivation}
+
+In many scientific applications, including frequency analysis, data are sampled
+at irregular locations rather than on a uniform grid. A magnetic resonance
+scanner samples along spirals or radial spokes, and a radio interferometer
+samples wherever its pairs of antennas happen to point. A molecular dynamics
+code analyses particles that move continuously through space. Analyzing such
+data in the frequency domain calls for a Fourier transform between scattered
+points and uniform frequencies. Evaluating that transform directly costs
+$O(MN)$ operations for $M$ points and $N$ frequencies. The fast Fourier
+transform would reduce the cost to $O(N \log N)$, but it applies only to
+samples that are equally spaced. The nonuniform fast Fourier transform bridges
+the two. It comes in three types: type~1 maps nonuniform points to uniform
+frequencies, type~2 is its adjoint and maps uniform frequencies back to
+nonuniform points, and type~3 maps nonuniform points to nonuniform
+frequencies. For type~1, it spreads each scattered point onto a fine uniform grid using a
+smooth kernel of finite width, transforms that grid with an ordinary FFT, and
+then divides out the effect of the kernel. This recovers the speed of the FFT
+at an accuracy the caller requests in advance.
+
+The cost of that construction matters because it is rarely paid once. Iterative
+image reconstruction in magnetic resonance imaging evaluates a transform and its
+adjoint at every iteration. Gridding in radio interferometry repeats one for
+every frequency channel and every time step, and particle-mesh methods in
+molecular dynamics and cosmology evaluate one at every step of the simulation.
+In each of these pipelines the transform is frequently the single most
+expensive component, so the rate at which it runs sets the rate at which the
+surrounding computation runs.
+
+FINUFFT~\cite{barnett2019} is among the most widely used implementations.
+Considerable effort has gone into making its inner loops fast. Its spreading
+kernel, which distributes each point's value over the nearby cells of the fine
+grid, is shaped so that it can be evaluated cheaply at run time, and its
+evaluation is vectorized. Spreading is also parallel: each thread
+accumulates into a private subgrid, so that threads do not contend for the
+shared output grid. Beyond these loops, its performance depends on a set of
+configuration parameters whose values the library fixes by default. These are
+the upsampling factor, the maximum subproblem size, the bin dimensions, whether
+the points are sorted, and the thread count above which the adding step
+switches to atomic updates. This thesis concentrates on the first three, whose
+best values depend on the transform. The upsampling factor sets how much larger
+the fine grid used for spreading is than the output grid. The maximum
+subproblem size sets how many points a thread spreads at a time, and the bin
+dimensions set the size of the boxes the points are sorted into before
+spreading.
+
+The number of stages depends on the transform type, and each configuration
+parameter usually influences several of them at once. A parameter that shrinks the work in one stage usually enlarges it in
+another, so the fastest configuration is a balance rather than an extreme.
+Unless the user overrides them, FINUFFT chooses these values itself, some by
+simple heuristics and others from fixed constants.
+How well it chooses, and what is lost when it chooses badly, is the subject of
+this thesis.
+
+\section{Problem Statement}
+\label{sec:problem_statement}
+
+FINUFFT chooses the values of its configuration parameters automatically, but
+mostly from fixed constants or simple rules rather than from the transform at
+hand. The version of the library that preceded this thesis used the following
+defaults and heuristics, all of which the user could override with any value in the corresponding
+range:
+\begin{itemize}
+    \item the \emph{upsampling factor} $\sigma$, range is any real between 1.15 and 2.0, heuristics choose 
+    $1.25$, or $2$ when the point density or the requested accuracy was high;
+    \item the \emph{maximum subproblem size} $S_{\max}$, from $1$ to the number of
+    points per thread $M/n_{\mathrm{thr}}$, was $10^5$ points in two
+    and three dimensions and $10^4$ in one, or fewer if a thread had fewer points
+    than~that;
+    \item the \emph{bin dimensions}, integer from $1$ to the fine-grid size $N_i$ along
+    each axis, were $16$ grid cells along the $x$ axis and
+    $4$ along the others, a constant compiled into the library;
+    \item \emph{sorting of nonuniform points by coordinates}, either on or off,
+    and was enabled by heuristics for inputs of
+    realistic size;
+    \item the \emph{atomic-update threshold}, any number of threads, was set to $10$.
+\end{itemize}
+These defaults were tuned by the authors for common combinations of transform
+and CPU. Most of them, however, stay the same while the transforms they are
+applied to vary widely: in dimension, from one to three; in point density, from
+far fewer points than grid cells to many points per cell; in requested accuracy;
+in thread count, from one to all cores of the machine; and in the machine
+itself, whose cache sizes and memory bandwidth differ from one processor to the
+next. A value that is fast for one of these combinations can be slow for
+another, but a fixed constant takes none of this into account. The goal of
+this thesis is to choose the value of each parameter from these properties of
+the transform and the machine, rather than to keep one value for all of them.
+
+\section{Hypothesis}
+\label{sec:hypothesis}
+
+The right value of a parameter is hard to guess because it affects performance
+nonlinearly, through more than one stage of the transform. A type-1 transform
+runs in four stages. First, the points are \emph{sorted} into bins. Next, they
+are \emph{spread} onto a fine grid: each thread gathers a subproblem of points,
+spreads them into a private subgrid and adds that subgrid to the shared grid.
+The grid is then transformed by an \emph{FFT}, and finally the result is
+\emph{deconvolved} to remove the effect of the kernel.
+
+The upsampling factor shows this most clearly. It fixes how much larger the fine
+grid is than the output grid. Raising it increases the number of grid points, so
+the FFT transforms more data and takes longer. But a larger grid also lets a
+narrower spreading kernel reach the same accuracy, so spreading touches fewer
+cells for every point it deposits. Beatty et al.~\cite{beatty2005} showed that
+the conventional factor of two is therefore not required: a whole family of
+upsampling factors and kernel widths reaches any given accuracy, and the grid
+can be made smaller if the kernel is made wider. The same change makes one stage
+more expensive and another cheaper.
+
+The other two parameters behave the same way. The maximum subproblem size trades
+gathering against adding: small subproblems keep the gathered points in cache
+but create more subgrids to add. The bin dimensions trade the cost of the sort
+against that of spreading and adding: larger bins are cheaper to sort into but
+make each subgrid larger.
+
+So far, trade-offs like these have been resolved by measurement.
+gNUFFTW~\cite{ou2017} tunes a GPU nonuniform transform by running candidate
+configurations during planning and keeping the fastest, and reports
+order-of-magnitude gains from the oversampling ratio alone. FFTW~\cite{frigo2005}
+does the same for the ordinary FFT, assembling each transform from
+interchangeable steps and timing the candidates on the machine it finds itself
+on. General frameworks such as OpenTuner~\cite{ansel2014opentuner} apply the idea
+to arbitrary programs. Each of these finds a configuration that is fast for one
+input on the machine where the search ran, but not the reason it is fast, so
+the search has to be repeated for every new input and machine.
+
+The hypothesis of this thesis is that such a search is not needed. Because each
+parameter trades the cost of one stage against another, its best value lies
+where the two costs balance. That point should be set by quantities known before
+the transform runs: the dimension, precision and point density of the
+transform, the requested accuracy, and the cache sizes of the machine. Models of
+the stage costs written in these terms should therefore choose better values
+than the defaults without running any candidate configuration.
+
+\section{Aim and Scope}
+\label{sec:aim_scope}
+
+The aim of this thesis is to explain how FINUFFT's configuration parameters
+affect the cost of each stage of a type-1 transform, in which scattered points
+are spread onto a uniform grid. A further aim is to use that explanation to
+choose better parameter values than the defaults before the transform runs. To
+this end, type-1 transforms of different dimensions, precisions and point
+densities are benchmarked, and the duration of each stage is measured
+separately. The dependencies between stage costs, transform parameters and CPU
+characteristics such as cache sizes are then analyzed, and models are developed
+that predict performance from them. Finally, these models are evaluated before
+a transform runs to select configuration parameters that provide better
+performance than the library defaults.
+
+
+\section{Research Questions}
+\label{sec:research_questions}
+
+This thesis addresses three questions.
+
+\begin{enumerate}
+    \item \textbf{Which of FINUFFT's configuration parameters significantly affect performance on the machine under test?}
+    \item \textbf{How precise can analytical models capture the effect of parameter changes on the individual stages of the transform?} 
+    \item \textbf{Can such models choose a better configuration before a transform runs?} 
+\end{enumerate}
+
+\section{Contributions}
+
+The contributions of this thesis are of four kinds. They are a modified build
+of FINUFFT, a set of measurements made with it, models that predict
+measurement results, and a selection procedure built on those models.
+
+\paragraph{Methodological}
+\begin{itemize}
+    \item \textbf{Bin dimensions exposed as public options.} The bin dimensions
+    are compile-time constants in the released library. They are added as fields
+    of the public options structure, \texttt{finufft\_opts}, so that they can be
+    set at run time like any other parameter and their effect on performance~\mbox{studied}.
+\end{itemize}
+
+\paragraph{Empirical}
+\begin{itemize}
+    \item \textbf{Explores better than default parameter configurations.} A
+    search that varies all six parameters together finds configurations faster
+    than the library defaults, the best of them by $23.3\%$ on the reference
+    workload. The same search shows which parameters matter: whether the points
+    are sorted dominates, and once sorting is enabled, the upsampling factor and
+    the bin dimensions account for most of the remaining variation;
+
+    \item \textbf{An explanation of the spreader parameters' trade-offs.} Each
+    parameter makes one stage cheaper and another more expensive, and the
+    balance shifts when the data a stage uses no longer fits in a cache level.
+    Larger subproblems make adding cheaper but gathering more expensive; larger
+    bins make sorting cheaper but spreading and adding more expensive.
+\end{itemize}
+
+\paragraph{Modeling}
+\begin{itemize}
+    \item \textbf{A closed-form model of subgrid size.} The average size of the
+    subgrid produced by a given subproblem size and bin shape is derived in one,
+    two and three dimensions and validated against
+    subgrids logged by the spreader;
+
+    \item \textbf{Cost models for the upsampling factor.} The cost of spreading
+    as a function of the upsampling factor is reproduced across all three
+    dimensions, so the effect of raising the upsampling factor on that stage can be evaluated without profiling.
+    The cost of the FFT behaves differently depending on whether the fine grid
+    fits in the last-level cache, at a grid size set by the cache rather than
+    fitted to measurements;
+
+    \item \textbf{A memory traffic model of the bin sort and the spreading
+    stage.} The DRAM lines moved per point by each stage are expressed in terms
+    of the bin dimensions, the maximum subproblem size, the kernel width, the
+    density, the thread count and the cache sizes.
+\end{itemize}
+
+\paragraph{Optimizations}
+\begin{itemize}
+    \item \textbf{A selection procedure for the bin dimensions and the maximum
+    subproblem size.} It evaluates the traffic model over combinations of maximum subproblem size and bin dimensions
+    and picks one that generates least memory traffic.
+\end{itemize}
+
+\section{Thesis Organization}
+
+The remainder of this thesis is organized as follows.
+Chapter~\ref{ch:background} introduces the nonuniform fast Fourier transform
+and FINUFFT, including the stages of a transform, the organization of its
+spreading stage and its configuration parameters, and reviews how FFT and NUFFT
+libraries choose their parameters and how their performance is explained.
+Chapter~\ref{ch:parameter_importance} describes the experimental setup,
+establishes which calls each parameter acts on, ranks the parameters by a
+joint search over all of them, and shows with the roofline model that spreading
+becomes memory bound on many threads. It fixes the thread count, sorting and
+the atomic-update threshold, whose best settings are obvious or whose effect is
+negligible, discusses how spreading would run on a GPU, and leaves the
+upsampling factor, the maximum subproblem size and the bin dimensions.
+Chapter~\ref{ch:sigma_selection} models how these three parameters affect the
+cost of type~1 transforms: it counts the instructions of each step of
+spreading, models the spreading and FFT work traded by the upsampling factor,
+the average subgrid size, and the memory traffic of sorting and spreading, and
+combines these models into an algorithm that selects the spreader parameters
+before the transform runs.
+Chapter~\ref{ch:parameter_tuning} tests the models against measurement and
+evaluates the selection algorithm against the library defaults on $54$
+transforms.
+Chapter~\ref{ch:conclusion} answers the research questions, states the
+limitations of the study, and outlines future work.

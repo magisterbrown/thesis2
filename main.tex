@@ -1,14 +1,118 @@
-\documentclass{article}
-\usepackage{graphicx} % Required for inserting images
+% !TEX program = xelatex
+\documentclass[a4paper]{tudelft-report}
 
-\title{thesis1}
-\author{a.brodovic }
-\date{December 2026}
+% Packages not already provided by the tudelft-report class
+\usepackage{geometry}
+\usepackage{setspace}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{subcaption}
+\usepackage{listings}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{csquotes}
+\usepackage{microtype}
+\usepackage{acronym}
+\usepackage{longtable}
+\usepackage{xltabular}
+\usepackage{pdflscape}
+
+% Page geometry
+\geometry{
+    reset,
+    a4paper,
+    top=2.5cm,
+    bottom=2.5cm,
+    left=3cm,
+    right=2.5cm,
+}
+
+% Line spacing
+\onehalfspacing
+
+% No single-word last lines: the last line of a paragraph must fill at least
+% a quarter of the line, so TeX re-breaks the paragraph instead of leaving one
+% word alone. Floats reset \parfillskip, so captions get the same rule.
+\setlength{\parfillskip}{0pt plus 0.75\textwidth}
+\DeclareCaptionJustification{norunt}{\setlength{\parfillskip}{0pt plus 0.75\linewidth}}
+\captionsetup{justification=norunt}
+
+% Code listing style
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!50!black},
+    stringstyle=\color{red!70!black},
+}
+
+% Avoid unicode-math/hyperref crashes when Greek letters appear in
+% chapter/section titles (used for PDF bookmarks and metadata).
+\pdfstringdefDisableCommands{%
+    \def\sigma{sigma}%
+    \def\gamma{gamma}%
+}
+
+% Cover / title metadata
+\title[tudelft-white]{FINUFFT \mbox{Performance} \mbox{Evaluation}}
+\subtitle[tudelft-black]{Stage-Level Cost Models for Parameter Selection}
+\author[tudelft-white]{Artur Brodovic}
+\affiliation{Technische Universiteit Delft}
 
 \begin{document}
 
-\maketitle
+\setpagecolor{tudelft-cyan}
+% Cover-only layout: wider title leading and a ragged subtitle; the plain
+% title and subtitle are restored for the title page.
+\makeatletter
+\let\plaintitle\@title
+\let\plainsubtitle\@subtitle
+\def\@title{\parbox[t]{\linewidth}{\fontsize{88}{72}\selectfont\plaintitle}}
+\def\@subtitle{\parbox[t]{\linewidth}{\vspace{8mm}\raggedright\fontsize{22}{27}\selectfont\plainsubtitle}}
+\makecover[frontboxwidth=6.65in, frontboxheight=6.1in, y=6.9in]
+\let\@title\plaintitle
+\let\@subtitle\plainsubtitle
+\makeatother
 
-\section{Introduction}
+\frontmatter
+
+% Title page
+\input{frontmatter/titlepage}
+
+% Abstract
+\input{frontmatter/abstract}
+
+% Table of contents
+\tableofcontents
+% No blank pages between the lists and before Chapter 1
+\let\origcleardoublepage\cleardoublepage
+\let\cleardoublepage\clearpage
+\listoffigures
+\listoftables
+
+% List of symbols
+\input{frontmatter/symbols}
+
+\mainmatter
+
+% Chapters
+\input{chapters/01_introduction}
+\let\cleardoublepage\origcleardoublepage
+\input{chapters/02_background}
+\input{chapters/03_parameter_importance}
+\input{chapters/04_sigma_selection}
+\input{chapters/05_model_evaluation}
+\input{chapters/06_conclusion}
+
+\appendix
+\input{chapters/07_appendix}
+
+% Bibliography
+\bibliographystyle{ieeetr}
+\clearpage
+\addcontentsline{toc}{chapter}{Bibliography}
+\bibliography{references}
 
 \end{document}

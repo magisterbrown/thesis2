@@ -1,0 +1,7 @@
+param,importance
+spread_sort,0.995000
+upsampfac,0.003000
+spread_bin_size_y,0.002000
+spread_max_sp_size,0.000000
+spread_bin_size_x,0.000000
+spread_nthr_atomic,0.000000

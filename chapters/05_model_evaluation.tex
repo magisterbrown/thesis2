@@ -1,0 +1,383 @@
+% !TEX root = ../main.tex
+\chapter{Model Evaluation}
+\label{ch:parameter_tuning}
+
+\begin{flushright}
+\emph{All models are wrong, but some are useful.}\\
+--- George E. P. Box~\cite{box1979}
+\end{flushright}
+
+This chapter tests the models of Chapter~\ref{ch:sigma_selection} against measurement, to establish how far each can be trusted when it is used to choose a configuration. A model is useful for selection if it ranks configurations in the same order as their measured cost, even where its absolute values are off, so each comparison asks both whether the predicted values agree with measurement and whether the predicted optimum lies where the measured one does.
+
+The chapter follows the order of the models. It first validates the two costs of the upsampling factor. It then compares the predicted subgrid size, memory traffic and cache limit of the bins with measurement. Finally, it evaluates the selection algorithm built on these models against the library defaults on a set of test transforms that differ from the reference workload the models were developed on.
+
+\section{Evaluating the Upsampling Factor Models}
+
+The cost model of the upsampling factor consists of two parts that move in opposite directions, the spreading work and the FFT, and they are evaluated separately. The section first describes the scope of the spreading cost model and then validates it against the spreading time measured on a single thread, where the cost follows the operation count. It then compares the FFT cost model with FFTs measured in isolation on one thread and on $20$ threads, and with the FFT inside a complete transform as $\sigma$ varies. All measurements were taken on the platform of Section~\ref{sec:platform}, the isolated FFTs with Google Benchmark~\cite{googlebenchmark}.
+
+\subsection{Scope of the Spreading Cost Model}
+\label{sec:spreading_model_scope}
+
+The spreading cost model of Section~\ref{spcost} is meant to be a simple model of the cost of spreading that can guide the choice of the upsampling factor. Its goal is to improve the performance of the more common two- and three-dimensional transforms, although in one-dimensional transforms the evaluation of the Horner polynomial can take a significant share of the time, as Section~\ref{sec:spreading_overheads} explains. The numbers of arithmetic and memory operations in the inner loop are proportional to each other, with about one load and one store for every fused multiply--add, so a single count describes both. The model should therefore hold in both cases identified in Section~\ref{sec:memory_bound}: on few threads, where spreading is compute bound, and on many threads, where it is memory bound.
+
+\subsection{Validating the Spreading Cost Model}
+\label{sec:validate_spreading}
+The spreading cost model of Section~\ref{spcost} gives the number of SIMD operations the inner loop executes during spreading. This section evaluates that estimate experimentally. The spreading time was measured on a single thread over the whole range of upsampling factors, from $\sigma = 1.25$ to $2$ in steps of $0.05$, with $M = 10^7$ points in every transform. The sweep covered one- and two-dimensional transforms, each in single precision at $\varepsilon = 10^{-2}$ to $10^{-5}$ and in double precision at $\varepsilon = 10^{-3}$ to $10^{-10}$, and three-dimensional transforms in double precision at $\varepsilon = 10^{-3}$ to $10^{-10}$, $20$ configurations in total, all shown in Figure~\ref{fig:sigma_sweep_all} in Appendix~\ref{app:maxsp_sweeps}. The tolerance is varied because it enters the formula for the kernel width directly (Equation~\eqref{eq:kernel_width}), and the precision because it changes how many numbers fit in one SIMD register, and with it the rounding in Equation~\eqref{eq:simd_cost}. Most applications of FINUFFT need throughput rather than the time of a single transform. In spreading, however, the subproblems are processed independently by the threads. The only point of contention in the algorithm is the adding step, in which all threads write to the shared grid, but atomic updates allow this to be done without a lock. The computation is therefore almost embarrassingly parallel, and the throughput on many threads follows the latency on one.
+
+Dividing the predicted operations by the floating-point rate of the processor does not give the measured time, because the steps outside the inner loop add an overhead that hardly changes with $\sigma$ (Figure~\ref{fig:inner_vs_others}) but differs between transforms, since it depends on the number of dimensions and the SIMD width (Table~\ref{tab:spread_steps}). The time therefore follows the predicted cost only up to a scale and an offset, so Figure~\ref{fig:sigma_sweep_1e6} shows the measured time on the left axis and the modeled cost on the right axis, and only their shapes are compared. Such a model is still useful to a user who wants to find the fastest configuration, because the position of a minimum does not depend on the scale or the offset of the curve.
+
+
+For each configuration, the agreement is measured by the Pearson correlation of Equation~\eqref{eq:pearson} between the predicted costs $c_i$ and the measured times $t_i$ at the $n = 16$ values of $\sigma$.
+\begin{equation}
+    r = \frac{\sum_i (c_i - \bar c)(t_i - \bar t)}{\sqrt{\sum_i (c_i - \bar c)^2 \sum_i (t_i - \bar t)^2}}
+    \label{eq:pearson}
+\end{equation}
+It is $1$ when the measured time is an exact linear function of the predicted cost, whatever the scale and the offset. The correlations of the $K$ individual configurations are averaged with Fisher's $z$-transformation~\cite{fisher1915}, given in Equation~\eqref{eq:fisher_z}.
+\begin{equation}
+    z_k = \operatorname{artanh}(r_k) = \frac{1}{2} \ln \frac{1 + r_k}{1 - r_k}, \qquad
+    \bar r = \tanh\Bigl(\frac{1}{K} \sum_{k=1}^{K} z_k\Bigr)
+    \label{eq:fisher_z}
+\end{equation}
+A plain mean of $r$ is ill-suited to this, because $r$ is bounded by $1$ and its scale is compressed near that bound: an improvement from $0.90$ to $0.99$ reduces the unexplained variance tenfold, while one from $0.40$ to $0.49$ hardly changes it, yet both count the same in a plain mean. The transformed value $z$ is approximately normally distributed with a variance of $1/(n-3)$ that does not depend on $r$, so averaging $z$ weighs every configuration alike. A single poor configuration therefore does not dominate the average. Over all configurations, the Fisher-$z$ mean correlation between the predicted cost and the measured spreading time is $\bar r = 0.989$.
+
+Four configurations have a low correlation or cannot be assessed by correlation at all. In one-dimensional single precision at $\varepsilon = 10^{-2}$, $10^{-4}$ and $10^{-5}$ (Figures~\ref{fig:sigma_sweep_all_1d_single_1e-02}, \ref{fig:sigma_sweep_all_1d_single_1e-04} and~\ref{fig:sigma_sweep_all_1d_single_1e-05}), the kernel width does not change with $\sigma$, so the model predicts the same cost for every upsampling factor and $r$ is undefined; in two-dimensional single precision at $\varepsilon = 10^{-2}$ (Figure~\ref{fig:sigma_sweep_all_2d_single_1e-02}), the correlation is only $r = 0.47$. These cases may look like wrong predictions, but in three of them the measured time varies by at most $2.2\%$ over the whole range of $\sigma$, so their deviations from the model are mostly noise.
+
+  
+\begin{figure}[ht]
+    \centering
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/sigma_sweep/sigma_sweep_1e6_1d.pdf}
+        \caption{1D.}
+        \label{fig:sigma_sweep_1e6_1d}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/sigma_sweep/sigma_sweep_1e6_2d.pdf}
+        \caption{2D.}
+        \label{fig:sigma_sweep_1e6_2d}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/sigma_sweep/sigma_sweep_1e6_3d.pdf}
+        \caption{3D.}
+        \label{fig:sigma_sweep_1e6_3d}
+    \end{subfigure}
+    \caption{Spreading time and modeled cost against $\sigma$, $\varepsilon = 10^{-6}$.}
+    \label{fig:sigma_sweep_1e6}
+\end{figure}
+
+\subsection{Validating the FFT Cost Model}
+\label{sec:validate_fft}
+
+The FFT cost model of Section~\ref{sec:fft_cost} estimates the cost of the FFT as $\mathcal{O}(\tilde{N} \log \tilde{N})$ operations on the fine grid. This section evaluates that estimate experimentally. FFTs of the DUCC library were measured in one, two and three dimensions, in single and double precision, on one thread and on $20$ threads. The size of the input grid was swept from $100$ cells up to about $1$\,GiB. Each experiment was repeated eight times.
+
+Figure~\ref{fig:ducc_fft_scaling} shows the throughput of the FFT implemented by the DUCC library, the number of cells transformed per second, for different precisions and dimensions. The throughput is compared with a scaled $1/\log_2 \tilde{N}$ throughput estimate, which follows from the asymptotic complexity $\mathcal{O}(\tilde{N} \log \tilde{N})$. Here, $\tilde{N}$ is the number of cells of the grid, calculated as described in Section~\ref{sec:fft_cost}. A vertical line marks the size at which the array of $\tilde{N}$ complex values reaches the $50$\,MiB L3 cache.
+
+The most important finding is that the transform follows this asymptotic guide at large sizes. Both the single-threaded and the multithreaded transforms follow the trend once the transform is large enough. For the multithreaded transforms this can be seen in Figures~\ref{fig:ducc_fft_1d_double} and~\ref{fig:ducc_fft_3d_double}, where the throughput settles onto the trend from about $2.8$ million cells in one dimension and $7$ million cells in three. The two-dimensional and the single-precision panels show the same behavior. In single precision the multithreaded throughput is higher, because each cell takes half the bytes, and in two and three dimensions it keeps rising up to larger transforms.
+
+However, the measured throughput deviates from the model in two ways. First, for transforms below a thousand points the throughput increases with the number of points in all configurations. At such small sizes the transform itself is very fast, so most of the time is spent on benchmarking overhead, which is paid less often per point as the transform grows. Second, DUCC runs small transforms on a single thread and switches to multithreaded transforms only when the number of points is large enough. From that size on, the throughput of the multithreaded transforms grows linearly with the number of points as long as the transform fits in the L3 cache. This trend stops once the transform reaches the size of L3 and its data starts spilling into main memory.
+
+For the choice of $\sigma$, the cost of the FFT should therefore be estimated with the $\tilde{N} \log \tilde{N}$ guide. The exception is a multithreaded transform whose grid fits in the L3 cache. A larger $\sigma$ then costs less additional time than the guide predicts, while it still makes spreading cheaper, so $\sigma$ should be chosen to bring the grid as close as possible to the size of the cache without exceeding it.
+
+\begin{figure}[ht]
+    \centering
+    \begin{subfigure}[b]{0.42\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fft_cost/ducc_fft_1d_double.pdf}
+        \caption{1D, double.}
+        \label{fig:ducc_fft_1d_double}
+    \end{subfigure}
+    \hspace{0.04\textwidth}
+    \begin{subfigure}[b]{0.42\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fft_cost/ducc_fft_1d_single.pdf}
+        \caption{1D, single.}
+        \label{fig:ducc_fft_1d_single}
+    \end{subfigure}
+
+    \begin{subfigure}[b]{0.42\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fft_cost/ducc_fft_2d_double.pdf}
+        \caption{2D, double.}
+        \label{fig:ducc_fft_2d_double}
+    \end{subfigure}
+    \hspace{0.04\textwidth}
+    \begin{subfigure}[b]{0.42\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fft_cost/ducc_fft_2d_single.pdf}
+        \caption{2D, single.}
+        \label{fig:ducc_fft_2d_single}
+    \end{subfigure}
+
+    \begin{subfigure}[b]{0.42\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fft_cost/ducc_fft_3d_double.pdf}
+        \caption{3D, double.}
+        \label{fig:ducc_fft_3d_double}
+    \end{subfigure}
+    \hspace{0.04\textwidth}
+    \begin{subfigure}[b]{0.42\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fft_cost/ducc_fft_3d_single.pdf}
+        \caption{3D, single.}
+        \label{fig:ducc_fft_3d_single}
+    \end{subfigure}
+
+    \caption{DUCC FFT throughput of complex transforms.}
+    \label{fig:ducc_fft_scaling}
+\end{figure}
+
+Figure~\ref{fig:fft_cycles} shows the cost of the FFT inside a complete transform as $\sigma$ decreases from $2$ to $1.25$. It verifies the trend of the FFT cost that Figure~\ref{fig:inner_vs_others} assumes. The figure gives the number of CPU cycles the FFT takes per nonuniform point in the two-dimensional reference workload, summed over $20$ threads, together with the model $\tilde{N} \log \tilde{N}$ scaled to fit the measurements. The result follows the model with small deviations at most values of $\sigma$.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fft_cycles/fft_cycles.pdf}
+    \caption{Measured FFT cycles per point and the scaled model as $\sigma$ decreases.}
+    \label{fig:fft_cycles}
+\end{figure}
+
+\section{Subgrid Size}
+\label{sec:eval_subgrid}
+The subgrid size model is evaluated experimentally. Table~\ref{tab:subgrid_pred} shows that the error between the measured and the predicted subgrid size stays below $1\%$. The error arises because real subgrids are formed during the transform from a finite number of points, while the model estimates their average size as if the number of points were infinite. By the law of large numbers, the estimate improves as the number of points and the size of the transform grow.
+
+Each dimensionality is evaluated separately, since each has its own formula: Table~\ref{tab:subgrid_1d} against Equation~\eqref{eq:subgrid_1d}, Table~\ref{tab:subgrid_2d} against Equation~\eqref{eq:subgrid_2d} and Table~\ref{tab:subgrid_3d} against Equation~\eqref{eq:subgrid_3d}. In 1D at unit density the subgrid is as long as the subproblem is large, plus a constant (Table~\ref{tab:subgrid_1d}), and every prediction is $5$ cells too large. This happens because the model counts the first and last bins of a run in full, but the run takes only some of the points in those two bins, and they stop on average about $2.5$ cells short of each bin edge. In 2D and 3D the error varies between cases but stays small. There the subgrid sizes are calculated dynamically during the transform, from the locations of the points in each batch, while the estimate is just the result of a formula. With more points, by the law of large numbers, the measured sizes get closer to the estimate.
+\begin{table}[ht]
+    \centering
+    \scriptsize
+    \setlength{\tabcolsep}{2.5pt}
+    \begin{subtable}[t]{0.32\textwidth}
+        \centering
+        \begin{tabular}{rrrr}
+            \hline
+            $S_{\max}$ & Pred. & Meas. & Err. \\
+            \hline
+            0.5k   & 523    & 518    & $+0.91\%$ \\
+            1k     & 1{,}023   & 1{,}018   & $+0.47\%$ \\
+            2.5k   & 2{,}523   & 2{,}518   & $+0.19\%$ \\
+            5k     & 5{,}023   & 5{,}018   & $+0.10\%$ \\
+            10k    & 10{,}023  & 10{,}018  & $+0.05\%$ \\
+            25k    & 25{,}023  & 25{,}018  & $+0.02\%$ \\
+            50k    & 50{,}023  & 50{,}018  & $+0.01\%$ \\
+            100k   & 100{,}023 & 100{,}018 & $+0.00\%$ \\
+            \hline
+        \end{tabular}
+        \caption{1D.}
+        \label{tab:subgrid_1d}
+    \end{subtable}
+    \hfill
+    \begin{subtable}[t]{0.32\textwidth}
+        \centering
+        \begin{tabular}{rrrr}
+            \hline
+            $S_{\max}$ & Pred. & Meas. & Err. \\
+            \hline
+            0.5k   & 3{,}442   & 3{,}427   & $+0.46\%$ \\
+            1k     & 6{,}523   & 6{,}509   & $+0.21\%$ \\
+            2.5k   & 15{,}112  & 15{,}100  & $+0.08\%$ \\
+            5k     & 27{,}255  & 27{,}248  & $+0.03\%$ \\
+            10k    & 43{,}390  & 43{,}374  & $+0.04\%$ \\
+            25k    & 59{,}910  & 59{,}897  & $+0.02\%$ \\
+            50k    & 84{,}961  & 84{,}924  & $+0.04\%$ \\
+            100k   & 135{,}063 & 134{,}979 & $+0.06\%$ \\
+            \hline
+        \end{tabular}
+        \caption{2D.}
+        \label{tab:subgrid_2d}
+    \end{subtable}
+    \hfill
+    \begin{subtable}[t]{0.32\textwidth}
+        \centering
+        \begin{tabular}{rrrr}
+            \hline
+            $S_{\max}$ & Pred. & Meas. & Err. \\
+            \hline
+            0.5k   & 12{,}776  & 12{,}782  & $-0.05\%$ \\
+            1k     & 21{,}683  & 21{,}712  & $-0.14\%$ \\
+            2.5k   & 41{,}890  & 41{,}870  & $+0.05\%$ \\
+            5k     & 59{,}739  & 59{,}639  & $+0.17\%$ \\
+            10k    & 91{,}857  & 91{,}672  & $+0.20\%$ \\
+            25k    & 183{,}661 & 183{,}159 & $+0.27\%$ \\
+            50k    & 321{,}500 & 320{,}590 & $+0.28\%$ \\
+            100k   & 540{,}295 & 539{,}013 & $+0.24\%$ \\
+            250k   & 807{,}026 & 805{,}710 & $+0.16\%$ \\
+            \hline
+        \end{tabular}
+        \caption{3D.}
+        \label{tab:subgrid_3d}
+    \end{subtable}
+    \caption{Predicted and measured subgrid size, unit density, $M = 10^7$.}
+    \label{tab:subgrid_pred}
+\end{table}
+
+The model assumes uniformly distributed points, because this is expected to be a pessimistic case: clustering the points should make the total size of all subgrids smaller. To verify this assumption, Table~\ref{tab:subgrid_uniform_exp} compares the total size of all subgrids for uniformly and exponentially distributed points. The overhead of uniformly distributed points over exponentially distributed ones becomes significant when the subproblems get smaller.
+
+\begin{table}[ht]
+    \centering
+    \small
+    \begin{tabular}{rrrrrrr}
+        \toprule
+        & & \multicolumn{2}{c}{Uniform} & \multicolumn{2}{c}{Exponential} & \\
+        \cmidrule(lr){3-4} \cmidrule(lr){5-6}
+        $S_{\max}$ & Subproblems & Total cells & Per point & Total cells & Per point & Difference \\
+        \midrule
+        $1{,}000$ & $33{,}555$ & $3.98 \times 10^{8}$ & $11.88$ & $3.64 \times 10^{8}$ & $10.84$ & $-8.7\%$ \\
+        $2{,}000$ & $16{,}778$ & $3.84 \times 10^{8}$ & $11.45$ & $3.35 \times 10^{8}$ & $9.97$ & $-12.9\%$ \\
+        $5{,}000$ & $6{,}711$ & $3.53 \times 10^{8}$ & $10.53$ & $2.90 \times 10^{8}$ & $8.63$ & $-18.0\%$ \\
+        $10{,}000$ & $3{,}356$ & $3.05 \times 10^{8}$ & $9.10$ & $2.35 \times 10^{8}$ & $7.01$ & $-23.0\%$ \\
+        $20{,}000$ & $1{,}678$ & $2.12 \times 10^{8}$ & $6.33$ & $1.80 \times 10^{8}$ & $5.36$ & $-15.3\%$ \\
+        $50{,}000$ & $672$ & $1.17 \times 10^{8}$ & $3.49$ & $1.17 \times 10^{8}$ & $3.48$ & $-0.2\%$ \\
+        $100{,}000$ & $336$ & $8.51 \times 10^{7}$ & $2.54$ & $8.51 \times 10^{7}$ & $2.54$ & $0.0\%$ \\
+        \bottomrule
+    \end{tabular}
+    \caption{Total subgrid size for uniformly and exponentially distributed points.}
+    \label{tab:subgrid_uniform_exp}
+\end{table}
+
+\section{Memory Traffic of the Spreading Stage}
+\label{sec:eval_traffic}
+
+To evaluate the memory traffic model of the spreading stage, an experiment was designed that compares the predicted with the measured total traffic. The traffic is measured as in Section~\ref{sec:memory_bound}, from the memory controllers' counters of 64-byte line reads and writes, and divided by the number of nonuniform points. The prediction is given by Equations~\eqref{eq:spread_reads} and~\eqref{eq:spread_writes} for the same configuration. For each configuration, the error is the deviation from $1$ of the predicted reads and writes divided by the measured ones. The experiment covers the $54$ test transforms of Table~\ref{tab:selection_results} in one, two and three dimensions, with uniformly and with exponentially distributed points, each run on $20$ threads with the library defaults and with the configurations chosen by the selection procedure, $360$ transforms in total. Over these transforms, listed in Table~\ref{tab:app_traffic} in Appendix~\ref{app:traffic}, the estimate has a median error of $7\%$.
+
+Figure~\ref{fig:maxsp_traffic_model} shows how the estimated traffic and the measured spreading time change with the maximum subproblem size on $1$, $10$ and $20$ threads. The dotted line marks the library default, which is $10{,}000$ in one dimension and $100{,}000$ in two and three dimensions. On a single thread (Figure~\ref{fig:maxsp_traffic_model_1t}), the model predicts the location of the optimum accurately. On $10$ threads (Figure~\ref{fig:maxsp_traffic_model_10t}), the optimum lies at a smaller subproblem size than the model predicts, $16{,}000$ rather than $64{,}000$. On $20$ threads (Figure~\ref{fig:maxsp_traffic_model_20t}), the model correctly predicts the slowdown at $S_{\max} \approx 16{,}000$, but it places the optimum near the largest subproblem size, where the measured performance degrades.
+
+Across all three thread counts, the model underestimates how fast the spreading time grows at the largest subproblem sizes, for two reasons outside the traffic it counts. First, each thread allocates its point and subgrid buffers in every spreading call. At the largest $S_{\max}$ these buffers reach gigabytes, and such large allocations cause many page faults. Second, with large subproblems in the multithreaded cases, the work is unevenly distributed between the threads. A thread that ends up with harder subproblems takes much longer than the average, and the resulting load imbalance is not part of the model.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.45\textwidth]{figures/maxsp_traffic_model/traffic_legend.pdf}
+
+    \begin{subfigure}[b]{0.334\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/maxsp_traffic_model/traffic_1t.pdf}
+        \caption{1 thread.}
+        \label{fig:maxsp_traffic_model_1t}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.305\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/maxsp_traffic_model/traffic_10t.pdf}
+        \caption{10 threads.}
+        \label{fig:maxsp_traffic_model_10t}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.341\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/maxsp_traffic_model/traffic_20t.pdf}
+        \caption{20 threads.}
+        \label{fig:maxsp_traffic_model_20t}
+    \end{subfigure}
+    \caption{Spreading CPU time and modeled traffic against $S_{\max}$.}
+    \label{fig:maxsp_traffic_model}
+\end{figure}
+
+\section{Bin Dimensions}
+\label{sec:eval_bins}
+
+The bin dimensions have many nonlinear effects on the performance of spreading and sorting. This section evaluates the upper bound on the bin size of Section~\ref{sec:bin_limits}, which keeps the padded bin of Equation~\eqref{eq:padded_bin} within $0.9$ of L1d. Figure~\ref{fig:spread_l2} shows that the spreading cycles respond to two thresholds. Once the padded bin outgrows L1d, at $96 \times 24$, the L1d miss rate jumps from $6\%$ to $26\%$, but the cycles rise by only $5\%$, because L2 still serves the misses. Once it also outgrows L2, at $256 \times 64$, the L2 miss rate doubles and so do the cycles. Sizing the bins to L2 already adds some misses, because other data, such as the staging buffer of the points, also occupies the L2 cache. Keeping them within L1d leaves the spreading time at its minimum.
+
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/bin_cache/bin_cache.pdf}
+    \caption{L1 and L2 miss rates and spreading cycles against the bin dimensions.}
+    \label{fig:spread_l2}
+\end{figure}
+
+
+\section{Selection Algorithm Evaluation}
+\label{sec:selection_results}
+
+This section evaluates how much the models, combined, improve the performance of sorting and spreading. They are combined by the selection procedure of Section~\ref{sec:selection_algorithm}, which chooses the bin dimensions and $S_{\max}$ before a transform runs. The section first describes the test transforms and then compares the selected configurations with the library defaults.
+
+\subsection{Evaluation Workloads}
+\label{sec:eval_workloads}
+
+To evaluate the selection procedure of Section~\ref{sec:selection_algorithm}, a set of test transforms was run both in the default configuration and in the configuration chosen by the procedure. The set consisted of $54$ test transforms. The test transforms vary the parameters that affect the choice of the procedure: the dimension, from one to three, the precision, single or double, and the point density, with nine values from $0.125$ to $32$ points per fine-grid cell, in all combinations. The transforms were tested with uniformly and also with exponentially distributed points. Only the latency of the bin sort and the spreading stage was measured, because changing the selected parameters affects only these two stages. Each result in Tables~\ref{tab:selection_results} to~\ref{tab:selection_split} is a geometric mean: over the nine densities of a dimension and precision in each row, and over all $54$ test transforms in the last row.
+
+\subsection{Results}
+Table~\ref{tab:selection_results} shows the improvement of the wall-clock time of sorting and spreading over the library defaults.
+
+\begin{table}[ht]
+    \centering
+    \small
+    \begin{tabular}{lrrrr}
+        \toprule
+        & \multicolumn{4}{c}{geometric average speed-up} \\
+        \cmidrule(lr){2-5}
+        & \multicolumn{3}{c}{uniform distribution} & exponential distribution \\
+        \cmidrule(lr){2-4} \cmidrule(lr){5-5}
+        transforms & $20$ threads & $10$ threads & $1$ thread & $20$ threads \\
+        \midrule
+        1D double & $1.99$ & $1.47$ & $1.11$ & $1.76$ \\
+        1D single & $2.10$ & $1.56$ & $1.19$ & $1.73$ \\
+        2D double & $1.30$ & $1.15$ & $1.09$ & $1.39$ \\
+        2D single & $1.45$ & $1.27$ & $1.08$ & $1.66$ \\
+        3D double & $1.07$ & $0.99$ & $0.95$ & $0.97$ \\
+        3D single & $1.13$ & $1.00$ & $0.96$ & $0.97$ \\
+        \midrule
+        all $54$ & $1.45$ & $1.22$ & $1.06$ & $1.37$ \\
+        \bottomrule
+    \end{tabular}
+    \caption{Speed-up of sort plus spreading over the defaults.}
+    \label{tab:selection_results}
+\end{table}
+
+The improvement is more significant with more threads, because the single-threaded cases are mostly compute bound, so savings in memory traffic barely show in their run time. Three-dimensional transforms improve the least, because the default bins of $16 \times 4 \times 4$ cells are already at the bound set by the size of the L1d cache, so the procedure cannot choose larger bins.
+
+\begin{table}[ht]
+    \centering
+    \small
+    \begin{tabular}{lrrrr}
+        \toprule
+        & \multicolumn{4}{c}{geometric average throughput improvement} \\
+        \cmidrule(lr){2-5}
+        & \multicolumn{3}{c}{uniform distribution} & exponential distribution \\
+        \cmidrule(lr){2-4} \cmidrule(lr){5-5}
+        transforms & $20$ threads & $10$ threads & $1$ thread & $20$ threads \\
+        \midrule
+        1D double & $1.99$ & $1.42$ & $1.11$ & $1.77$ \\
+        1D single & $2.04$ & $1.50$ & $1.19$ & $1.80$ \\
+        2D double & $1.23$ & $1.09$ & $1.09$ & $1.25$ \\
+        2D single & $1.32$ & $1.22$ & $1.08$ & $1.19$ \\
+        3D double & $1.03$ & $1.05$ & $0.96$ & $1.18$ \\
+        3D single & $1.06$ & $1.06$ & $0.97$ & $1.12$ \\
+        \midrule
+        all $54$ & $1.39$ & $1.21$ & $1.06$ & $1.36$ \\
+        \bottomrule
+    \end{tabular}
+    \caption{Throughput gain of sort plus spreading over the defaults.}
+    \label{tab:selection_work}
+\end{table}
+
+Table~\ref{tab:selection_work} measures the improvement in CPU time instead of wall-clock time, which excludes the change in latency caused by an uneven distribution of the work between the threads. The results are mostly the same as in Table~\ref{tab:selection_results}. The exception are three-dimensional transforms with exponentially distributed points on $20$ threads, whose improvement is larger in CPU time. In the exponential distribution, regions of low density create large subgrids, so some subproblems take much longer than others, and the threads that finish early wait for them.
+
+\begin{table}[ht]
+    \centering
+    \small
+    \begin{tabular}{lrrrr}
+        \toprule
+        & \multicolumn{4}{c}{geometric average throughput improvement} \\
+        \cmidrule(lr){2-5}
+        & \multicolumn{3}{c}{uniform distribution} & exponential distribution \\
+        \cmidrule(lr){2-4} \cmidrule(lr){5-5}
+        transforms & $20$ threads & $10$ threads & $1$ thread & $20$ threads \\
+        \midrule
+        \multicolumn{5}{l}{\emph{$S_{\max}$ alone, against the library defaults}} \\
+        1D double & $1.04$ & $1.00$ & $1.01$ & $1.01$ \\
+        1D single & $0.97$ & $0.99$ & $0.99$ & $0.98$ \\
+        2D double & $1.11$ & $1.04$ & $1.03$ & $1.16$ \\
+        2D single & $1.04$ & $1.10$ & $1.00$ & $1.01$ \\
+        3D double & $1.03$ & $1.05$ & $0.96$ & $1.18$ \\
+        3D single & $1.06$ & $1.06$ & $0.97$ & $1.12$ \\
+        \cmidrule(lr){1-5}
+        all $54$ & $1.04$ & $1.04$ & $0.99$ & $1.08$ \\
+        \bottomrule
+    \end{tabular}
+    \caption{Throughput gain of sort plus spreading with only $S_{\max}$ selected.}
+    \label{tab:selection_split}
+\end{table}
+
+Table~\ref{tab:selection_split} shows the change in performance if the algorithm tunes only the maximum subproblem size and leaves the bin dimensions at their default values. On $20$ threads, over both uniformly and exponentially distributed points, tuning $S_{\max}$ alone gives an improvement of about $6\%$, out of the total improvement of about $37\%$.

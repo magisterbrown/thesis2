@@ -1,0 +1,139 @@
+% !TEX root = ../main.tex
+\chapter{Conclusion}
+\label{ch:conclusion}
+
+This chapter draws the results of the thesis together. It summarizes the main
+findings, answers the research questions posed in
+Chapter~\ref{ch:introduction}, compares the results with prior work,
+states the limitations of the study, and outlines directions for future work.
+
+\section{Main Findings}
+\label{sec:main_findings}
+
+
+Out of the six configuration parameters, the defaults of three can be improved by replacing them with better values: the upsampling factor, the maximum subproblem size and the bin dimensions. Changing any of them reduced the cost of one stage or step only by raising the cost of another, so each has a value at which the two costs balance. A model of the memory demand was developed that allows better values to be chosen for the bin dimensions and the maximum subproblem size. The effect of the upsampling factor on the performance of spreading is predictable, but its effect on the FFT depends on the backend, so choosing $\sigma$ also requires knowing the performance of the exact FFT backend in use. For the other three, the default setting is best: one thread per physical core and sorting enabled for inputs of realistic size.
+
+The joint selection of the bin dimensions and the maximum subproblem size reduced the latency of sorting and spreading by a factor of $1.27$ on geometric average over all test transforms and thread counts. The latency is inversely proportional to the throughput, because the workload is embarrassingly parallel.
+
+\section{Answers to the Research Questions}
+\label{sec:rq_answers}
+
+\paragraph{RQ1: Which of FINUFFT's configuration parameters affect performance
+significantly on the machine under test?}
+Sorting was the most significant parameter: disabling it made the transform an
+order of magnitude or more slower. The upsampling factor was the next most
+important, because it affects both the spreading and the FFT stages. The last
+two, the bin dimensions and the maximum subproblem size, affect only the sort and
+spreading. Of these, the bin dimensions mattered more. This was verified by both the Bayesian search and the evaluation of the selection procedure.
+
+\paragraph{RQ2: Can models describe how changing each parameter affects the
+cost of the individual stages of the transform?}
+Yes, for the three parameters that trade the cost of one stage against another.
+The upsampling factor affects the spreading and FFT stages, and both effects
+were modeled. In single-threaded cases, the latency of spreading is dominated by the number of FMA instructions, which is proportional to $w^d$, the kernel width to the power of the dimension. On many threads, spreading is limited by memory bandwidth instead, so evaluating its cost requires taking the cache hierarchy into account. The
+upsampling factor also sets the input size of the FFT. On one thread, the
+throughput of the DUCC FFT follows the $\mathcal{O}(\tilde{N} \log \tilde{N})$
+estimate once the per-call overhead is amortized. On $20$ threads it keeps growing while the fine grid fits in the L3 cache, and only beyond that approaches the same trend. The two costs were modeled separately but not combined into a rule for choosing $\sigma$.
+
+The bin dimensions balance the sort against the spreading stage. Larger bins are
+faster to sort into, but they increase the average size of the subgrid that
+encloses a subproblem. Larger subgrids take longer to write back to the fine grid.
+
+The maximum subproblem size sets the size of the staging buffer. When it is
+small enough, the whole buffer fits in the thread's share of the cache. Very
+small subproblems, however, create many subgrids, each surrounded by the same
+padding, which also creates a significant overhead in the write-back.
+
+\paragraph{RQ3: Can such models choose a better configuration before a
+transform runs?}
+Partly: the bin dimensions and the maximum subproblem size can be chosen
+before the transform runs. The effect of the upsampling factor on the performance of spreading is predictable, but its effect on the FFT depends on the backend, so choosing $\sigma$ also requires knowing the performance of the exact FFT backend in use.
+
+\section{Discussion}
+\label{sec:discussion}
+
+These results are consistent with the prior work reviewed in
+Sections~\ref{sec:related_tuning} and~\ref{sec:related_libraries}, and extend
+it in two directions.
+
+First, the trade-off behind the upsampling factor agrees with what
+gNUFFTW~\cite{ou2017} found on a GPU: the best oversampling ratio is high when
+spreading dominates the run time and falls as spreading becomes cheaper.
+gNUFFTW located this optimum by search. This thesis instead provides an approach to estimate the location of the optimum by modeling both sides of the trade-off.
+
+Second, this thesis tuned the parameters that earlier work kept fixed. gNUFFTW
+fixed the sector width of gpuNUFFT, which combines the bin dimensions and $S_{\max}$ into a single parameter, and left its tuning for future work. In FINUFFT, tuning these parameters gave significant gains in the performance of the spreading stage. The cache limit on the padded bin appears to be
+the CPU counterpart of the shared-memory limit that bounds the bins of
+cuFINUFFT~\cite{shih2021}, with the difference that exceeding it makes spreading
+slower rather than impossible. On a GPU, the two parameters are also not
+independent: a subproblem has to stay within one bin, so the bin dimensions
+alone set the size of the subgrid.
+
+The results also suggest a change to FINUFFT. In the released library, the bin
+dimensions are compile-time constants, although exposing them as options, as
+was done for this thesis, requires little new code. The selection procedure
+evaluates only closed-form expressions, so it could run while the plan is
+created, without the cost of a search, which makes it suitable even for
+transforms that are executed only once. The benefit is largest for
+multithreaded transforms, where spreading is limited by memory bandwidth, and
+smallest on a single thread and in three dimensions, where the default bins are
+already at the limit set by the L1d cache.
+
+\section{Limitations}
+\label{sec:limitations}
+
+All measurements were taken on one machine, the Intel Xeon E5-2698 v4 of
+Section~\ref{sec:platform}. The models are written in terms of its cache sizes
+rather than in absolute times, so they should transfer to other machines, but
+this was not verified. The parameter search of
+Chapter~\ref{ch:parameter_importance} covers a single type-1 workload, so its ranking
+of the parameters is specific to that workload. The models themselves cover only type~1
+transforms; type~2 and type~3 would require a model of interpolation
+(Section~\ref{sec:future_work}). 
+
+The selection procedure also has limitations of its own. Its traffic estimate
+assumes uniformly distributed points, which does not account for stalls caused by an uneven distribution of the work between the threads, as happens with exponentially distributed points. The growth of cache
+misses was estimated by log-linear interpolation: for the subgrids between half
+and twice a thread's share of the L3 cache, and for the staging buffer between
+the size of L2 and twice that share.
+
+The upsampling factor was modeled but not selected: the spreading and the FFT cost models were validated separately, and the selection procedure leaves $\sigma$ at the library's choice, because the cost of the FFT depends on the backend.
+
+\section{Future Work}
+\label{sec:future_work}
+
+The first possible improvement is to repeat the study on another machine, with a
+different cache hierarchy, core count and memory bandwidth. This would test
+whether the thresholds move where the models say they should, and whether the
+selection procedure keeps its gains once its constants are refitted.
+
+The second is to combine the two cost models of the upsampling factor into a
+rule for choosing $\sigma$, which requires expressing the spreading and the FFT cost in a common unit, such as time on the machine at hand, and therefore a measurement of the performance of the FFT backend in use.
+
+The third is a model for interpolation, the counterpart of spreading used by
+type-2 transforms. Interpolation shares the bin sort, the bin dimensions and the
+staging buffer with spreading, but each point reads its neighborhood directly
+from the fine grid, so there are no private subgrids and no adding step. Its
+traffic estimate would keep the terms of the sort and of the staging buffer and
+replace the subgrid terms with reads of the fine grid. A model of interpolation
+would also allow type-3 transforms to be tuned, since a type-3 transform consists
+of a spreading stage, as in type 1, followed by an inner type-2 transform.
+
+The fourth is to split subproblems that wrap around the end of a row of bins.
+Such a subproblem holds points from both ends of the grid, so its subgrid spans
+the full width (Section~\ref{sec:subgrid_effects}). Splitting it at the row
+boundary into two subproblems would reduce the overhead of adding the subgrids,
+but requires subproblems whose size depends on the grid boundaries, and
+therefore changes to the spreading algorithm itself.
+
+The fifth is to model point distributions other than the uniform one. The model
+assumes uniformly distributed points, which give larger subgrids than clustered
+points (Section~\ref{sec:subgrid_effects}). Estimating the smaller overhead of
+other distributions would require a preprocessing step that analyzes the
+distribution of the points before the parameters are chosen.
+
+\section{Closing Remark}
+
+Understanding why a configuration is fast has proven more useful than finding
+it by search: it explains the defaults, shows where they fall short, and allows
+better values to be chosen before a transform runs.

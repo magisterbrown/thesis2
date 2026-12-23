@@ -1,0 +1,24 @@
+% !TEX root = ../main.tex
+\chapter{Extra Performance Evaluation Results}
+\label{app:maxsp_sweeps}
+
+This appendix collects results that support the main chapters but are too
+large to include there: the spreading-cost sweep over the upsampling factor for
+every configuration and tolerance, the configuration selected and the speed-up
+obtained for each of the $54$ test transforms, the same with only $S_{\max}$
+selected, and the measured and estimated
+memory traffic for every configuration used to check the traffic model. All
+results were measured on the platform described in Section~\ref{sec:platform}.
+
+
+\begin{figure}[p]
+    \centering
+    \input{figures/sigma_sweep/all/subfigures.tex}
+    \caption{Spreading time and modeled cost against $\sigma$, all configurations.}
+    \label{fig:sigma_sweep_all}
+\end{figure}
+
+
+
+\input{chapters/07_appendix_selection}
+\input{chapters/07_appendix_traffic}
